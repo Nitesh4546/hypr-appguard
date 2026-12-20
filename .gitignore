@@ -1,0 +1,15 @@
+# Build directories
+build/
+build-cmake/
+
+# Compiled binaries and shared libraries
+*.so
+*.o
+applock-prompt
+applock-setpass
+
+# Editor / OS temporary files
+*.swp
+*.swo
+*~
+.DS_Store

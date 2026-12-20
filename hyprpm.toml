@@ -1,0 +1,12 @@
+[repository]
+name = "hypr-appguard"
+authors = ["hypr-appguard contributors"]
+commit_pins = []
+
+[hypr-appguard]
+description = "Lock specific application windows behind a password in Hyprland"
+authors = ["hypr-appguard contributors"]
+output = "hypr-appguard.so"
+build = [
+    "make all"
+]
