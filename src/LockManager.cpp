@@ -12,6 +12,7 @@
 #include <hyprland/src/desktop/view/WLSurface.hpp>
 #include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/desktop/view/window/WindowMetadata.hpp>
+#include <hyprland/src/managers/SeatManager.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/output/Monitor.hpp>
 #include <hyprland/src/render/Renderer.hpp>
@@ -129,26 +130,6 @@ namespace AppLock {
         }
     }
 
-    void LockManager::focusFallbackWindow(PHLWINDOW excluded) {
-        if (!Desktop::focusState() || Desktop::focusState()->window() != excluded)
-            return;
-
-        Desktop::focusState()->resetWindowFocus();
-
-        if (!Desktop::windowState())
-            return;
-
-        PHLWORKSPACE activeWs = excluded ? excluded->m_workspace : nullptr;
-        for (const auto& w : Desktop::windowState()->windows()) {
-            if (!w || w == excluded || !w->mapped() || isLocked(w))
-                continue;
-            if (activeWs && w->m_workspace != activeWs)
-                continue;
-            Desktop::focusState()->fullWindowFocus(w, Desktop::FOCUS_REASON_OTHER);
-            return;
-        }
-    }
-
     void LockManager::lockWindow(PHLWINDOW pWindow) {
         if (!pWindow)
             return;
@@ -159,7 +140,15 @@ namespace AppLock {
         m_lockedWindows.insert(key);
         m_needsDiagLog.insert(key);
 
-        focusFallbackWindow(pWindow);
+        // Keep the window as Hyprland's active window for borders/move/toggle binds,
+        // but immediately strip Wayland seat focus from its locked client surface.
+        if (g_pSeatManager && pWindow->wlSurface() && pWindow->wlSurface()->resource()) {
+            const auto res = pWindow->wlSurface()->resource();
+            if (g_pSeatManager->m_state.keyboardFocus.lock() == res)
+                g_pSeatManager->setKeyboardFocus(nullptr);
+            if (g_pSeatManager->m_state.pointerFocus.lock() == res)
+                g_pSeatManager->setPointerFocus(nullptr, {});
+        }
         damageAndRefresh(pWindow);
     }
 

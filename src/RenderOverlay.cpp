@@ -32,6 +32,7 @@ namespace AppLock {
             cairo_set_source_rgba(cr, r, g, b, a);
             cairo_set_line_width(cr, std::max(2.0, size * 0.09));
             cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+            cairo_new_sub_path(cr);
             cairo_arc(cr, cx, bodyY, shackleR, M_PI, 2.0 * M_PI);
             cairo_move_to(cr, cx - shackleR, bodyY);
             cairo_line_to(cr, cx - shackleR, bodyY + size * 0.05);
@@ -84,7 +85,7 @@ namespace AppLock {
                                                                   const std::string& text,
                                                                   int iconLogicalSize,
                                                                   float scale) {
-        const int bucket = (iconLogicalSize / 8) * 8;
+        const int bucket = std::max(48, ((iconLogicalSize + 15) / 32) * 32);
         const std::string key = std::format("{}|{}|{}|{:.2f}", appID, bucket, text, scale);
         if (auto it = m_texCache.find(key); it != m_texCache.end())
             return it->second;
@@ -206,12 +207,16 @@ namespace AppLock {
             return;
         }
 
-        // Force opaque presentation so fading/transparent windows never reveal underlying content
+        // Force opaque presentation so fading/transparent windows never reveal underlying content.
+        // Clear offsets because box has already been translated into monitor-local coordinates above.
         Render::SWindowRenderPresentation opaquePres = presentation;
-        opaquePres.alpha          = 1.0F;
-        opaquePres.fadeAlpha      = 1.0F;
-        opaquePres.workspaceAlpha = 1.0F;
-        opaquePres.alphaVisible   = true;
+        opaquePres.workspaceOffset          = {};
+        opaquePres.floatingOffset           = {};
+        opaquePres.workspaceOffsetAnimating = false;
+        opaquePres.alpha                    = 1.0F;
+        opaquePres.fadeAlpha                = 1.0F;
+        opaquePres.workspaceAlpha           = 1.0F;
+        opaquePres.alphaVisible             = true;
 
         CHyprColor bgColor(static_cast<uint64_t>(g_pLockColor ? g_pLockColor->value() : 0xFF1E1E2E));
         bgColor.a = 1.0;

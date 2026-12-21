@@ -50,7 +50,6 @@ namespace AppLock {
 
         void parseAutoLockClasses();
         void damageAndRefresh(PHLWINDOW pWindow);
-        void focusFallbackWindow(PHLWINDOW excluded);
 
         std::unordered_set<uintptr_t>   m_lockedWindows;
         std::unordered_set<uintptr_t>   m_needsDiagLog;

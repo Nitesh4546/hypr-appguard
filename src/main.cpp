@@ -11,6 +11,7 @@
 #include <hyprland/src/event/EventBus.hpp>
 #include <hyprland/src/managers/SeatManager.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
+#include <hyprland/src/input/Keys.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 
 #include <stdexcept>
@@ -23,8 +24,6 @@ extern "C" {
 
 namespace {
     CFunctionHook* g_pRenderWindowHook     = nullptr;
-    CFunctionHook* g_pFullWindowFocusHook  = nullptr;
-    CFunctionHook* g_pRawWindowFocusHook   = nullptr;
     CFunctionHook* g_pSetKeyboardFocusHook = nullptr;
     CFunctionHook* g_pSetPointerFocusHook  = nullptr;
     bool           g_debugRectEnabled      = false;
@@ -42,8 +41,6 @@ namespace {
                                     bool,
                                     bool);
 
-    using FullWindowFocusFn = void (*)(void*, PHLWINDOW, Desktop::eFocusReason, SP<CWLSurfaceResource>, bool);
-    using RawWindowFocusFn  = void (*)(void*, PHLWINDOW, Desktop::eFocusReason, SP<CWLSurfaceResource>);
     using SetKeyboardFocusFn = void (*)(void*, SP<CWLSurfaceResource>);
     using SetPointerFocusFn  = void (*)(void*, SP<CWLSurfaceResource>, const Vector2D&);
 
@@ -75,27 +72,6 @@ namespace {
             thisptr, ctx, pWindow, pMonitor, presentation, now, decorate, mode, ignorePosition, standalone);
     }
 
-    void hkFullWindowFocus(void* thisptr,
-                           PHLWINDOW pWindow,
-                           Desktop::eFocusReason reason,
-                           SP<CWLSurfaceResource> surface,
-                           bool forceFSCycle) {
-        if (pWindow && AppLock::LockManager::instance().isLocked(pWindow))
-            return;
-        reinterpret_cast<FullWindowFocusFn>(g_pFullWindowFocusHook->m_original)(
-            thisptr, pWindow, reason, surface, forceFSCycle);
-    }
-
-    void hkRawWindowFocus(void* thisptr,
-                          PHLWINDOW pWindow,
-                          Desktop::eFocusReason reason,
-                          SP<CWLSurfaceResource> surface) {
-        if (pWindow && AppLock::LockManager::instance().isLocked(pWindow))
-            return;
-        reinterpret_cast<RawWindowFocusFn>(g_pRawWindowFocusHook->m_original)(
-            thisptr, pWindow, reason, surface);
-    }
-
     void hkSetKeyboardFocus(void* thisptr, SP<CWLSurfaceResource> surf) {
         if (surf && AppLock::LockManager::instance().isLockedSurface(surf)) {
             surf = nullptr;
@@ -122,6 +98,14 @@ namespace {
             }
         }
         return nullptr;
+    }
+
+    bool isCompositorMoveModHeld() {
+        if (!g_pInputManager)
+            return false;
+        const auto mods = g_pInputManager->getModsFromAllKBs();
+        const auto moveMods = Input::HL_MODIFIER_META | Input::HL_MODIFIER_ALT | Input::HL_MODIFIER_CTRL;
+        return (mods & moveMods) != Input::HL_MODIFIER_NONE;
     }
 
     bool isPointerOverLockedWindow() {
@@ -258,8 +242,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     if (!g_pRenderWindowHook)
         throw std::runtime_error("[hypr-app-lock] Failed to hook IHyprRenderer::renderWindow");
 
-    g_pFullWindowFocusHook  = hookByDemangledSubstr("fullWindowFocus", "CFocusState::fullWindowFocus", reinterpret_cast<void*>(&hkFullWindowFocus));
-    g_pRawWindowFocusHook   = hookByDemangledSubstr("rawWindowFocus", "CFocusState::rawWindowFocus", reinterpret_cast<void*>(&hkRawWindowFocus));
+    // Allow Hyprland window focus (active window, borders, move/swap keybinds),
+    // while stripping Wayland seat keyboard/pointer focus from locked surfaces.
     g_pSetKeyboardFocusHook = hookByDemangledSubstr("setKeyboardFocus", "CSeatManager::setKeyboardFocus", reinterpret_cast<void*>(&hkSetKeyboardFocus));
     g_pSetPointerFocusHook  = hookByDemangledSubstr("setPointerFocus", "CSeatManager::setPointerFocus", reinterpret_cast<void*>(&hkSetPointerFocus));
 
@@ -287,11 +271,6 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     g_listeners.push_back(bus.window.destroy.listen([](PHLWINDOWREF w) {
         AppLock::LockManager::instance().onWindowDestroy(w);
     }));
-    g_listeners.push_back(bus.window.active.listen([](PHLWINDOW w, Desktop::eFocusReason) {
-        if (w && AppLock::LockManager::instance().isLocked(w) && Desktop::focusState()) {
-            Desktop::focusState()->resetWindowFocus();
-        }
-    }));
     g_listeners.push_back(bus.config.reloaded.listen([]() {
         AppLock::LockManager::instance().onConfigReloaded();
     }));
@@ -310,9 +289,15 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     }));
     g_listeners.push_back(bus.input.mouse.button.listen([](IPointer::SButtonEvent e, Event::SCallbackInfo& info) {
         AppLock::LockManager::instance().recordActivity();
+        // Always let button releases through so drags/resizes initiated on other windows complete cleanly.
+        if (e.state != WL_POINTER_BUTTON_STATE_PRESSED)
+            return;
+        // Let compositor drag/resize binds (e.g. SUPER/ALT + click) move or resize locked windows normally.
+        if (isCompositorMoveModHeld())
+            return;
         if (isPointerOverLockedWindow()) {
             info.cancelled = true;
-            if (e.state == WL_POINTER_BUTTON_STATE_PRESSED && e.button == 272 && g_pInputManager) {
+            if (e.button == 272 && g_pInputManager) {
                 auto w = AppLock::LockManager::instance().windowAtPoint(g_pInputManager->getMouseCoordsInternal());
                 if (w && AppLock::LockManager::instance().isLocked(w))
                     AppLock::LockManager::instance().triggerUnlockPrompt(w);
@@ -324,10 +309,10 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         if (isPointerOverLockedWindow())
             info.cancelled = true;
     }));
-    g_listeners.push_back(bus.input.keyboard.key.listen([](IKeyboard::SKeyEvent, Event::SCallbackInfo& info) {
+    g_listeners.push_back(bus.input.keyboard.key.listen([](IKeyboard::SKeyEvent, Event::SCallbackInfo&) {
+        // Wayland client keyboard input is already blocked by hkSetKeyboardFocus;
+        // do not cancel compositor keybinds (move, focus, toggle, workspace switch) when a locked window is active.
         AppLock::LockManager::instance().recordActivity();
-        if (Desktop::focusState() && AppLock::LockManager::instance().isLocked(Desktop::focusState()->window()))
-            info.cancelled = true;
     }));
     g_listeners.push_back(bus.input.touch.down.listen([](ITouch::SDownEvent e, Event::SCallbackInfo& info) {
         AppLock::LockManager::instance().recordActivity();
@@ -378,8 +363,6 @@ APICALL EXPORT void PLUGIN_EXIT() {
     };
 
     removeHook(g_pRenderWindowHook);
-    removeHook(g_pFullWindowFocusHook);
-    removeHook(g_pRawWindowFocusHook);
     removeHook(g_pSetKeyboardFocusHook);
     removeHook(g_pSetPointerFocusHook);
 
